@@ -1,0 +1,18 @@
+# Dossier de build Rust
+target/
+
+# Sauvegardes d'éditeur
+*.rs.bk
+
+# macOS
+.DS_Store
+
+# Variables d'environnement
+.env
+
+# IDE / éditeurs
+.vscode/
+.idea/
+
+# Logs
+*.log
