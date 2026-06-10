@@ -2,7 +2,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::{
-    event::{self, Event, KeyCode},
+    event::{self, Event, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -30,11 +30,12 @@ impl App {
         execute!(stdout, EnterAlternateScreen)?;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
+        drain_pending_events()?;
 
         // Build and start simulation
-        let sim = Simulation::new(self.width, self.height);
+        let mut sim = Simulation::new(self.width, self.height);
         sim.start();
-        let state = sim.state;
+        let state = sim.state.clone();
 
         // Main render loop
         let result = (|| {
@@ -55,24 +56,10 @@ impl App {
 
                 if event::poll(timeout)? {
                     if let Event::Key(key) = event::read()? {
-                        match key.code {
-                            KeyCode::Char('q') | KeyCode::Esc => break,
-                            KeyCode::Up => {
-                                let mut s = state.lock().unwrap();
-                                if s.event_log_scroll > 0 {
-                                    s.event_log_scroll -= 1;
-                                }
-                            }
-                            KeyCode::Down => {
-                                let mut s = state.lock().unwrap();
-                                let max_lines = 5; // Panel height - borders
-                                let total = s.event_log.len();
-                                if s.event_log_scroll < total.saturating_sub(max_lines) {
-                                    s.event_log_scroll += 1;
-                                }
-                            }
-                            _ => continue,
+                        if key.kind != KeyEventKind::Press {
+                            continue;
                         }
+                        break;
                     }
                 }
             }
@@ -80,10 +67,23 @@ impl App {
         })();
 
         // Restore terminal
-        disable_raw_mode()?;
-        execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-        terminal.show_cursor()?;
+        sim.stop();
 
-        result
+        let restore_result = (|| {
+            disable_raw_mode()?;
+            execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+            terminal.show_cursor()?;
+            Ok::<(), anyhow::Error>(())
+        })();
+
+        result.and(restore_result)
     }
+}
+
+fn drain_pending_events() -> anyhow::Result<()> {
+    while event::poll(Duration::from_millis(0))? {
+        let _ = event::read()?;
+    }
+
+    Ok(())
 }

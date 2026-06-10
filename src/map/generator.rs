@@ -21,13 +21,13 @@ impl GameMap {
         let mut tiles = vec![vec![Tile::Empty; height]; width];
 
         // Generate obstacles with Perlin noise
-        for x in 0..width {
-            for y in 0..height {
+        for (x, column) in tiles.iter_mut().enumerate() {
+            for (y, tile) in column.iter_mut().enumerate() {
                 let nx = x as f64 / width as f64 * 4.0;
                 let ny = y as f64 / height as f64 * 4.0;
                 let val = perlin.get([nx, ny]);
                 if val > 0.35 {
-                    tiles[x][y] = Tile::Obstacle;
+                    *tile = Tile::Obstacle;
                 }
             }
         }
@@ -65,7 +65,12 @@ impl GameMap {
             }
         }
 
-        GameMap { width, height, tiles, base_pos }
+        GameMap {
+            width,
+            height,
+            tiles,
+            base_pos,
+        }
     }
 
     pub fn get(&self, x: usize, y: usize) -> &Tile {
@@ -74,5 +79,45 @@ impl GameMap {
 
     pub fn get_mut(&mut self, x: usize, y: usize) -> &mut Tile {
         &mut self.tiles[x][y]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_map_has_base_at_center_and_clear_spawn_area() {
+        let map = GameMap::generate(60, 30);
+
+        assert_eq!(map.base_pos, (30, 15));
+        assert_eq!(map.get(30, 15), &Tile::Base);
+
+        for x in 29..=31 {
+            for y in 14..=16 {
+                assert_ne!(map.get(x, y), &Tile::Obstacle);
+            }
+        }
+    }
+
+    #[test]
+    fn generated_resources_have_expected_quantities_and_types() {
+        let map = GameMap::generate(60, 30);
+        let mut energy_count = 0;
+        let mut crystal_count = 0;
+
+        for column in &map.tiles {
+            for tile in column {
+                if let Tile::Resource { kind, quantity } = tile {
+                    assert!((50..=200).contains(quantity));
+                    match kind {
+                        ResourceKind::Energy => energy_count += 1,
+                        ResourceKind::Crystal => crystal_count += 1,
+                    }
+                }
+            }
+        }
+
+        assert!(energy_count + crystal_count > 0);
     }
 }

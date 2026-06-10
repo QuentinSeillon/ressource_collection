@@ -17,10 +17,7 @@ pub enum Message {
         kind: ResourceKind,
     },
     /// A collector deposited resources at the base.
-    ResourceDeposited {
-        kind: ResourceKind,
-        amount: u32,
-    },
+    ResourceDeposited { kind: ResourceKind, amount: u32 },
     /// A resource tile is now empty.
     ResourceDepleted { pos: (usize, usize) },
 }

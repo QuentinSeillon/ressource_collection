@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::base::Base;
@@ -24,15 +25,19 @@ pub struct SimState {
     pub map: GameMap,
     pub base: Base,
     pub robot_positions: Vec<RobotPos>,
+    pub claimed_resources: HashSet<(usize, usize)>,
     pub event_log: Vec<String>,
     pub event_log_scroll: usize,
     pub tick: u64,
+    pub running: bool,
 }
 
 pub type SharedState = Arc<Mutex<SimState>>;
 
 pub struct Simulation {
     pub state: SharedState,
+    robot_handles: Vec<JoinHandle<()>>,
+    message_handle: Option<JoinHandle<()>>,
 }
 
 impl Simulation {
@@ -58,29 +63,35 @@ impl Simulation {
             map,
             base,
             robot_positions,
+            claimed_resources: HashSet::new(),
             event_log: Vec::new(),
             event_log_scroll: 0,
             tick: 0,
+            running: true,
         }));
 
-        Simulation { state }
+        Simulation {
+            state,
+            robot_handles: Vec::new(),
+            message_handle: None,
+        }
     }
 
     /// Spawn all robot threads and the message-processing thread.
-    pub fn start(&self) {
+    pub fn start(&mut self) {
         let (tx, rx): (Sender<Message>, Receiver<Message>) = mpsc::channel();
 
         // Spawn scouts
         for i in 0..NUM_SCOUTS {
             let state_clone = Arc::clone(&self.state);
             let tx_clone = tx.clone();
-            thread::spawn(move || {
+            let handle = thread::spawn(move || {
                 let (w, h, pos) = {
                     let s = state_clone.lock().unwrap();
                     (s.map.width, s.map.height, s.map.base_pos)
                 };
                 let mut scout = Scout::new(i, pos, w, h);
-                loop {
+                while is_running(&state_clone) {
                     scout.tick(&state_clone, &tx_clone);
                     // Update shared position
                     {
@@ -90,19 +101,20 @@ impl Simulation {
                     thread::sleep(Duration::from_millis(TICK_MS));
                 }
             });
+            self.robot_handles.push(handle);
         }
 
         // Spawn collectors
         for i in 0..NUM_COLLECTORS {
             let state_clone = Arc::clone(&self.state);
             let tx_clone = tx.clone();
-            thread::spawn(move || {
+            let handle = thread::spawn(move || {
                 let (w, h, pos) = {
                     let s = state_clone.lock().unwrap();
                     (s.map.width, s.map.height, s.map.base_pos)
                 };
-                let mut collector = Collector::new(i, pos, w, h);
-                loop {
+                let mut collector = Collector::new(i, NUM_SCOUTS + i, pos, w, h);
+                while is_running(&state_clone) {
                     collector.tick(&state_clone, &tx_clone);
                     {
                         let mut s = state_clone.lock().unwrap();
@@ -111,27 +123,62 @@ impl Simulation {
                     thread::sleep(Duration::from_millis(TICK_MS));
                 }
             });
+            self.robot_handles.push(handle);
         }
 
         // Message-processing thread: feeds messages to the base
         let state_clone = Arc::clone(&self.state);
-        thread::spawn(move || {
+        self.message_handle = Some(thread::spawn(move || {
             for msg in rx {
                 let log_entry = describe_message(&msg);
+                if let Message::ResourceDepleted { pos } = msg {
+                    let mut s = state_clone.lock().unwrap();
+                    s.claimed_resources.remove(&pos);
+                    s.base.process_message(Message::ResourceDepleted { pos });
+                    if let Some(entry) = log_entry {
+                        push_log_entry(&mut s, entry);
+                    }
+                    s.tick += 1;
+                    continue;
+                }
+
                 let mut s = state_clone.lock().unwrap();
                 s.base.process_message(msg);
                 if let Some(entry) = log_entry {
-                    s.event_log.push(entry);
-                    if s.event_log.len() > 100 {
-                        s.event_log.remove(0);
-                        if s.event_log_scroll > 0 {
-                            s.event_log_scroll = s.event_log_scroll.saturating_sub(1);
-                        }
-                    }
+                    push_log_entry(&mut s, entry);
                 }
                 s.tick += 1;
             }
-        });
+        }));
+    }
+
+    pub fn stop(&mut self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            s.running = false;
+        }
+
+        for handle in self.robot_handles.drain(..) {
+            let _ = handle.join();
+        }
+
+        if let Some(handle) = self.message_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn is_running(state: &SharedState) -> bool {
+    state.lock().unwrap().running
+}
+
+fn push_log_entry(state: &mut SimState, entry: String) {
+    state.event_log.push(entry);
+    if state.event_log.len() > 100 {
+        state.event_log.remove(0);
+        if state.event_log_scroll > 0 {
+            state.event_log_scroll = state.event_log_scroll.saturating_sub(1);
+        }
     }
 }
 
@@ -159,5 +206,42 @@ fn describe_message(msg: &Message) -> Option<String> {
         Message::ResourceDepleted { pos } => {
             Some(format!("Gisement epuise en ({}, {})", pos.0, pos.1))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulation_initializes_all_robots_at_base() {
+        let sim = Simulation::new(20, 10);
+        let state = sim.state.lock().unwrap();
+
+        assert_eq!(state.robot_positions.len(), NUM_SCOUTS + NUM_COLLECTORS);
+        assert!(state
+            .robot_positions
+            .iter()
+            .all(|robot| robot.pos == state.map.base_pos));
+    }
+
+    #[test]
+    fn message_descriptions_are_human_readable_for_log() {
+        let msg = Message::ResourceDepleted { pos: (4, 7) };
+
+        assert_eq!(
+            describe_message(&msg),
+            Some("Gisement epuise en (4, 7)".to_string())
+        );
+    }
+
+    #[test]
+    fn simulation_can_start_and_stop_threads() {
+        let mut sim = Simulation::new(12, 8);
+
+        sim.start();
+        sim.stop();
+
+        assert!(!sim.state.lock().unwrap().running);
     }
 }

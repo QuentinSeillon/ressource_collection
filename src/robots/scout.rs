@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::{seq::SliceRandom, Rng};
 use std::sync::mpsc::Sender;
 
 use crate::map::Tile;
@@ -20,6 +20,7 @@ struct Discovery {
 pub struct Scout {
     #[allow(dead_code)]
     pub id: usize,
+    robot_index: usize,
     pub pos: (usize, usize),
     /// Local knowledge: what this robot has seen. None = unknown.
     pub known: Vec<Vec<Option<Tile>>>,
@@ -32,6 +33,7 @@ impl Scout {
     pub fn new(id: usize, pos: (usize, usize), width: usize, height: usize) -> Self {
         Scout {
             id,
+            robot_index: id,
             pos,
             known: vec![vec![None; height]; width],
             target: None,
@@ -49,6 +51,7 @@ impl Scout {
 
         // Absorb shared knowledge from base
         self.absorb_knowledge(state);
+        self.scan_visible_area(state);
 
         match self.state {
             ScoutState::Exploring => {
@@ -72,11 +75,14 @@ impl Scout {
                             goal,
                             width,
                             height,
-                            Some(state),
                         );
                         if let Some(step) = next {
-                            self.pos = step;
-                            self.scan_current_tile(state);
+                            if let Some(new_pos) = self.move_or_detour(step, state) {
+                                self.pos = new_pos;
+                                self.scan_visible_area(state);
+                            } else {
+                                self.target = None;
+                            }
                         } else {
                             // Path blocked, pick new target
                             self.target = None;
@@ -101,10 +107,12 @@ impl Scout {
                         base_pos,
                         width,
                         height,
-                        Some(state),
                     );
                     if let Some(step) = next {
-                        self.pos = step;
+                        if let Some(new_pos) = self.move_or_detour(step, state) {
+                            self.pos = new_pos;
+                            self.scan_visible_area(state);
+                        }
                     }
                 }
             }
@@ -129,6 +137,49 @@ impl Scout {
                     .push(Discovery { pos: (x, y), tile });
             }
             _ => {}
+        }
+    }
+
+    /// Inspect the current cell and its four orthogonal neighbours.
+    fn scan_visible_area(&mut self, state: &SharedState) {
+        let (width, height) = {
+            let s = state.lock().unwrap();
+            (s.map.width, s.map.height)
+        };
+
+        let (x, y) = self.pos;
+        let mut positions = vec![(x, y)];
+        if x > 0 {
+            positions.push((x - 1, y));
+        }
+        if x + 1 < width {
+            positions.push((x + 1, y));
+        }
+        if y > 0 {
+            positions.push((x, y - 1));
+        }
+        if y + 1 < height {
+            positions.push((x, y + 1));
+        }
+
+        let s = state.lock().unwrap();
+        for (px, py) in positions {
+            if self.known[px][py].is_some() {
+                continue;
+            }
+
+            let tile = s.map.get(px, py).clone();
+            self.known[px][py] = Some(tile.clone());
+
+            match tile {
+                Tile::Resource { .. } | Tile::Obstacle => {
+                    self.pending_discoveries.push(Discovery {
+                        pos: (px, py),
+                        tile,
+                    });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -159,5 +210,65 @@ impl Scout {
         for pos in &s.base.known_obstacles {
             self.known[pos.0][pos.1] = Some(Tile::Obstacle);
         }
+    }
+
+    fn try_move(&mut self, step: (usize, usize), state: &SharedState) -> bool {
+        let s = state.lock().unwrap();
+        if matches!(s.map.get(step.0, step.1), Tile::Obstacle) {
+            self.known[step.0][step.1] = Some(Tile::Obstacle);
+            self.pending_discoveries.push(Discovery {
+                pos: step,
+                tile: Tile::Obstacle,
+            });
+            return false;
+        }
+
+        let base_pos = s.map.base_pos;
+        let occupied = step != base_pos
+            && s.robot_positions
+                .iter()
+                .enumerate()
+                .any(|(index, robot)| index != self.robot_index && robot.pos == step);
+
+        !occupied
+    }
+
+    fn move_or_detour(
+        &mut self,
+        preferred: (usize, usize),
+        state: &SharedState,
+    ) -> Option<(usize, usize)> {
+        if self.try_move(preferred, state) {
+            return Some(preferred);
+        }
+
+        let mut candidates = self.neighbor_positions(state);
+        candidates.shuffle(&mut rand::thread_rng());
+        candidates
+            .into_iter()
+            .find(|candidate| self.try_move(*candidate, state))
+    }
+
+    fn neighbor_positions(&self, state: &SharedState) -> Vec<(usize, usize)> {
+        let (width, height) = {
+            let s = state.lock().unwrap();
+            (s.map.width, s.map.height)
+        };
+
+        let (x, y) = self.pos;
+        let mut positions = Vec::with_capacity(4);
+        if x > 0 {
+            positions.push((x - 1, y));
+        }
+        if x + 1 < width {
+            positions.push((x + 1, y));
+        }
+        if y > 0 {
+            positions.push((x, y - 1));
+        }
+        if y + 1 < height {
+            positions.push((x, y + 1));
+        }
+        positions
     }
 }

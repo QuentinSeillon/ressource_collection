@@ -2,15 +2,18 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::map::Tile;
 
-/// BFS pathfinding on the known map, with fallback to shared map for unknown tiles.
+/// BFS pathfinding on the robot's local knowledge.
+///
+/// Unknown tiles are considered traversable until the robot reaches them and
+/// observes otherwise. This keeps movement autonomous without giving robots
+/// full access to the hidden map.
 /// Returns the next step to take toward `goal`, or None if unreachable.
 pub fn next_step_toward(
-    known: &Vec<Vec<Option<Tile>>>,
+    known: &[Vec<Option<Tile>>],
     from: (usize, usize),
     goal: (usize, usize),
     width: usize,
     height: usize,
-    state: Option<&crate::simulation::SharedState>,
 ) -> Option<(usize, usize)> {
     if from == goal {
         return None;
@@ -37,14 +40,12 @@ pub fn next_step_toward(
                 continue;
             }
 
-            // Check passability: use known info, or fall back to shared state
+            // Unknown tiles are still candidates; blocked discoveries update
+            // local knowledge before a robot commits to the move.
             let passable = if let Some(tile) = known[neighbor.0][neighbor.1].as_ref() {
                 tile.is_walkable()
-            } else if let Some(s) = state {
-                let state_lock = s.lock().unwrap();
-                state_lock.map.get(neighbor.0, neighbor.1).is_walkable()
             } else {
-                true // No state available, assume passable
+                true
             };
 
             if passable {
@@ -72,4 +73,39 @@ fn neighbors(pos: (usize, usize), width: usize, height: usize) -> Vec<(usize, us
         result.push((x, y + 1));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn returns_first_step_toward_reachable_goal() {
+        let known = vec![vec![Some(Tile::Empty); 3]; 3];
+
+        let step = next_step_toward(&known, (0, 0), (2, 0), 3, 3);
+
+        assert_eq!(step, Some((1, 0)));
+    }
+
+    #[test]
+    fn avoids_known_obstacles() {
+        let mut known = vec![vec![Some(Tile::Empty); 3]; 3];
+        known[1][0] = Some(Tile::Obstacle);
+
+        let step = next_step_toward(&known, (0, 0), (2, 0), 3, 3);
+
+        assert_eq!(step, Some((0, 1)));
+    }
+
+    #[test]
+    fn returns_none_when_goal_is_unreachable() {
+        let mut known = vec![vec![Some(Tile::Empty); 3]; 3];
+        known[1][0] = Some(Tile::Obstacle);
+        known[0][1] = Some(Tile::Obstacle);
+
+        let step = next_step_toward(&known, (0, 0), (2, 2), 3, 3);
+
+        assert_eq!(step, None);
+    }
 }

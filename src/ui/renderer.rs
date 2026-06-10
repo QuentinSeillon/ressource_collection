@@ -12,13 +12,11 @@ use crate::simulation::SimState;
 pub fn render(frame: &mut Frame, state: &SimState) {
     let area = frame.area();
 
-    // Main vertical layout: top for map/log, bottom for HUD
     let main_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(3)])
         .split(area);
 
-    // Top layout: horizontal split between map (left) and log (right)
     let top_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(0), Constraint::Length(35)])
@@ -40,15 +38,12 @@ fn render_map(frame: &mut Frame, state: &SimState, area: Rect) {
 
     let max_x = (inner.width as usize).min(state.map.width);
     let max_y = (inner.height as usize).min(state.map.height);
-
-    // Build lines for the map
     let mut lines: Vec<Line> = Vec::with_capacity(max_y);
 
     for y in 0..max_y {
         let mut spans: Vec<Span> = Vec::with_capacity(max_x);
 
         for x in 0..max_x {
-            // Check if a robot is at this cell (robots drawn on top)
             let robot_span = state
                 .robot_positions
                 .iter()
@@ -83,19 +78,17 @@ fn render_map(frame: &mut Frame, state: &SimState, area: Rect) {
         lines.push(Line::from(spans));
     }
 
-    let map_widget = Paragraph::new(lines);
-    frame.render_widget(map_widget, inner);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn render_hud(frame: &mut Frame, state: &SimState, area: Rect) {
-    let energy = state.base.total_energy;
-    let crystals = state.base.total_crystals;
-    let tick = state.tick;
-    let base_pos = state.base.pos;
-
     let text = format!(
-        " ⚡ Energy: {:>5}   💎 Crystals: {:>5}   Tick: {:>6}   Base: ({:>2}, {:>2})   [q] Quit",
-        energy, crystals, tick, base_pos.0, base_pos.1
+        " Energy: {:>5}   Crystals: {:>5}   Tick: {:>6}   Base: ({:>2}, {:>2})   Press any key to quit",
+        state.base.total_energy,
+        state.base.total_crystals,
+        state.tick,
+        state.base.pos.0,
+        state.base.pos.1
     );
 
     let paragraph = Paragraph::new(text)
@@ -109,11 +102,9 @@ fn render_log(frame: &mut Frame, state: &SimState, area: Rect) {
     let max_lines = area.height.saturating_sub(2) as usize;
 
     let lines = if state.event_log.is_empty() {
-        vec![Line::from(Span::raw("Aucun evenements pour le moment"))]
+        vec![Line::from(Span::raw("Aucun evenement pour le moment"))]
     } else {
         let total = state.event_log.len();
-
-        // If scroll is at default (0), position at the end to show latest
         let auto_scroll = if state.event_log_scroll == 0 && total > max_lines {
             total.saturating_sub(max_lines)
         } else {
@@ -129,22 +120,15 @@ fn render_log(frame: &mut Frame, state: &SimState, area: Rect) {
             .collect()
     };
 
-    let title = if state.event_log.len() > (area.height.saturating_sub(2)) as usize {
+    let title = if state.event_log.len() > max_lines {
         let total = state.event_log.len();
-        let auto_scroll =
-            if state.event_log_scroll == 0 && total > (area.height.saturating_sub(2)) as usize {
-                total.saturating_sub((area.height.saturating_sub(2)) as usize)
-            } else {
-                state
-                    .event_log_scroll
-                    .min(total.saturating_sub((area.height.saturating_sub(2)) as usize))
-            };
+        let auto_scroll = if state.event_log_scroll == 0 && total > max_lines {
+            total.saturating_sub(max_lines)
+        } else {
+            state.event_log_scroll.min(total.saturating_sub(max_lines))
+        };
 
-        format!(
-            " Evenements [{}/{}] [↑↓] ",
-            auto_scroll + 1,
-            state.event_log.len()
-        )
+        format!(" Evenements [{}/{}] ", auto_scroll + 1, total)
     } else {
         " Evenements ".to_string()
     };

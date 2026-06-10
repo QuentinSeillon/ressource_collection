@@ -61,3 +61,64 @@ impl Base {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_discoveries_are_aggregated_once() {
+        let mut base = Base::new((1, 1));
+
+        base.process_message(Message::ResourceDiscovered {
+            pos: (2, 3),
+            kind: ResourceKind::Energy,
+            quantity: 80,
+        });
+        base.process_message(Message::ResourceDiscovered {
+            pos: (2, 3),
+            kind: ResourceKind::Crystal,
+            quantity: 120,
+        });
+
+        assert_eq!(base.known_resources.len(), 1);
+        assert_eq!(
+            base.known_resources.get(&(2, 3)),
+            Some(&Tile::Resource {
+                kind: ResourceKind::Energy,
+                quantity: 80
+            })
+        );
+    }
+
+    #[test]
+    fn deposits_update_resource_totals() {
+        let mut base = Base::new((0, 0));
+
+        base.process_message(Message::ResourceDeposited {
+            kind: ResourceKind::Energy,
+            amount: 3,
+        });
+        base.process_message(Message::ResourceDeposited {
+            kind: ResourceKind::Crystal,
+            amount: 5,
+        });
+
+        assert_eq!(base.total_energy, 3);
+        assert_eq!(base.total_crystals, 5);
+    }
+
+    #[test]
+    fn depletion_removes_known_resource() {
+        let mut base = Base::new((0, 0));
+
+        base.process_message(Message::ResourceDiscovered {
+            pos: (4, 4),
+            kind: ResourceKind::Crystal,
+            quantity: 1,
+        });
+        base.process_message(Message::ResourceDepleted { pos: (4, 4) });
+
+        assert!(!base.known_resources.contains_key(&(4, 4)));
+    }
+}
